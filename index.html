@@ -2287,6 +2287,10 @@ window.__getCamStream = function(facingMode){
           </section>
           <section class="v-card">
             <div class="v-card-head"><h2>Estoque Atual</h2><span class="vsub" id="es-count">0 item(ns)</span></div>
+            <div style="display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid #eef2f6;">
+              <input type="text" id="es-search" placeholder="Pesquisar por código ou descrição…" autocomplete="off" style="flex:1;min-width:150px;height:34px;border:1px solid #e2e7ee;border-radius:6px;padding:0 12px;font-family:inherit;font-size:13px;">
+              <button type="button" id="es-search-clear" class="v-btn sm" style="white-space:nowrap;">Limpar</button>
+            </div>
             <div style="max-height:600px;overflow:auto;">
               <table style="width:100%;table-layout:fixed;border-collapse:collapse;font-size:13px;">
                 <thead><tr style="background:#f8fafc;">
@@ -6105,6 +6109,15 @@ document.addEventListener('DOMContentLoaded', () => {
     vProdInput.addEventListener('input', function(){
       const q = vProdInput.value.trim().toLowerCase();
       if (!q){ vSugBox.style.display = 'none'; vSugBox.innerHTML = ''; return; }
+
+      // Preenche "Nosso Código" com o código do Estoque APENAS quando há correspondência exata
+      // (por código ou descrição). Não usa busca parcial, para nunca preencher código errado.
+      if (typeof window.__getEstoqueCodigoPorTermo === 'function'){
+        const stockCod = window.__getEstoqueCodigoPorTermo(vProdInput.value.trim());
+        const ncEl = $('#v-nossoCodigo');
+        if (stockCod && ncEl) ncEl.value = stockCod;
+      }
+
       const produtos = (typeof window.__cat_getProdutos === 'function') ? window.__cat_getProdutos() : [];
       const matches = produtos.filter(function(p){
         return String(p.nome||'').toLowerCase().indexOf(q) >= 0 || String(p.cod||'').toLowerCase().indexOf(q) >= 0;
@@ -6120,7 +6133,12 @@ document.addEventListener('DOMContentLoaded', () => {
         item.addEventListener('mousedown', function(ev){ ev.preventDefault(); });
         item.addEventListener('click', function(){
           if ($('#v-produto')) $('#v-produto').value = p.nome || '';
-          if ($('#v-nossoCodigo')) $('#v-nossoCodigo').value = p.cod || '';
+          var ncEl = $('#v-nossoCodigo');
+          if (ncEl){
+            // Prioriza o código do Estoque (se existir) em vez do código do catálogo.
+            var stockCod = (typeof window.__getEstoqueCodigoPorTermo === 'function') ? window.__getEstoqueCodigoPorTermo(String(p.nome || '')) : '';
+            ncEl.value = stockCod || (p.cod || '');
+          }
           if ($('#v-valorUnit')) $('#v-valorUnit').value = fmtMoney(p.preco);
           updateTotal();
           vSugBox.style.display = 'none'; vSugBox.innerHTML = '';
@@ -7296,12 +7314,38 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function renderEstoque(){
     if (!$('es-tbody')) return;
-    const cnt = $('es-count'); if (cnt) cnt.textContent = estoque.length + ' item(ns)';
     const tbody = $('es-tbody');
     const empty = $('es-empty');
-    if (!estoque.length){ tbody.innerHTML = ''; if (empty) empty.classList.remove('hidden'); return; }
+    const cnt = $('es-count');
+    const searchInput = $('es-search');
+    const term = searchInput ? searchInput.value.trim().toLowerCase() : '';
+
+    // Filtra por código OU descrição, preservando o índice original para edição/exclusão.
+    const filtrados = estoque.map((r, i) => ({ r, i })).filter(function(entry){
+      if (!term) return true;
+      const code = String(entry.r.codigo || '').toLowerCase();
+      const desc = String(entry.r.descricao || '').toLowerCase();
+      return code.indexOf(term) !== -1 || desc.indexOf(term) !== -1;
+    });
+
+    if (cnt){
+      cnt.textContent = term ? filtrados.length + ' de ' + estoque.length + ' item(ns)' : estoque.length + ' item(ns)';
+    }
+
+    if (!filtrados.length){
+      tbody.innerHTML = '';
+      if (empty){
+        const p = empty.querySelector('p');
+        if (p) p.textContent = term ? 'Nenhum item encontrado para a pesquisa.' : 'Nenhum item no estoque.';
+        empty.classList.remove('hidden');
+      }
+      return;
+    }
     if (empty) empty.classList.add('hidden');
-    tbody.innerHTML = estoque.map((r, i) => {
+
+    tbody.innerHTML = filtrados.map(function(entry){
+      const r = entry.r;
+      const i = entry.i;
       const low = r.qtd <= 2;
       return `<tr>
         <td style="padding:8px 10px;border-bottom:1px solid #eef2f6;font-weight:600;color:#0f2338;word-break:break-all;">${esc(r.codigo)}</td>
@@ -7391,6 +7435,10 @@ document.addEventListener('DOMContentLoaded', () => {
     $('es-cancel').addEventListener('click', clearFormEstoque);
     const imp = $('es-import-catalogo');
     if (imp) imp.addEventListener('click', importCatalogEstoque);
+    const srch = $('es-search');
+    if (srch) srch.addEventListener('input', renderEstoque);
+    const srchClear = $('es-search-clear');
+    if (srchClear) srchClear.addEventListener('click', function(){ if (srch){ srch.value = ''; srch.focus(); } renderEstoque(); });
     clearFormEstoque();
     renderEstoque();
   }
@@ -7418,11 +7466,18 @@ document.addEventListener('DOMContentLoaded', () => {
     codigo = String(codigo || '').trim();
     descricao = String(descricao || '').trim();
     qtd = parseInt(qtd, 10);
-    if (!codigo || !isFinite(qtd) || qtd <= 0) return false;
-    const idx = estoque.findIndex(r => String(r.codigo || '').trim().toLowerCase() === codigo.toLowerCase());
+    if ((!codigo && !descricao) || !isFinite(qtd) || qtd <= 0) return false;
+    // Busca a peça existente por CÓDIGO ou DESCRIÇÃO (ignorando acentos) para apenas alimentar o estoque.
+    let idx = -1;
+    if (codigo) idx = estoque.findIndex(r => normText(r.codigo) === normText(codigo));
+    if (idx < 0 && descricao) idx = estoque.findIndex(r => normText(r.descricao) === normText(descricao));
     let reg;
-    if (idx >= 0){ estoque[idx].qtd += qtd; reg = estoque[idx]; }
-    else { reg = { codigo: codigo, descricao: descricao, qtd: qtd }; estoque.push(reg); }
+    if (idx >= 0){
+      estoque[idx].qtd += qtd;
+      if (!String(estoque[idx].descricao || '').trim() && descricao) estoque[idx].descricao = descricao;
+      reg = estoque[idx];
+    }
+    else { reg = { codigo: codigo || descricao, descricao: descricao || codigo, qtd: qtd }; estoque.push(reg); }
     saveEstoque();
     handleStockAlert(reg);
     renderEstoque();
@@ -7442,11 +7497,28 @@ document.addEventListener('DOMContentLoaded', () => {
     return true;
   };
 
+  // Normaliza texto: remove acentos, minúsculas e espaços extras.
+  function normText(s){ return String(s==null?'':s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').toLowerCase().trim(); }
+
   window.__getEstoqueQtd = function(codigo){
-    codigo = String(codigo || '').trim();
     if (!codigo) return 0;
-    const idx = estoque.findIndex(r => String(r.codigo || '').trim().toLowerCase() === codigo.toLowerCase());
+    const idx = estoque.findIndex(r => normText(r.codigo) === normText(codigo));
     return idx >= 0 ? (parseInt(estoque[idx].qtd, 10) || 0) : 0;
+  };
+
+  // Lista de itens do estoque (cópia), para uso em outras áreas (ex.: autocomplete).
+  window.__getEstoqueItens = function(){ return estoque.slice(); };
+
+  // Retorna o CÓDIGO do item de estoque que corresponde EXATAMENTE a um termo (código OU descrição).
+  // Ignora acentos e maiúsculas/minúsculas. Sem busca parcial, para nunca preencher um código errado.
+  window.__getEstoqueCodigoPorTermo = function(termo){
+    const t = normText(termo);
+    if (!t) return '';
+    let it = estoque.find(r => normText(r.codigo) === t);
+    if (it) return String(it.codigo || '');
+    it = estoque.find(r => normText(r.descricao) === t);
+    if (it) return String(it.codigo || '');
+    return '';
   };
 })();
 </script>
