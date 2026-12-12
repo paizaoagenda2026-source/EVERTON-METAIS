@@ -119,18 +119,29 @@ const LAST_SYNC_KEY = '__fb_lastSync';
 
 function sanitizeForCloud(str){
   if (typeof str !== 'string') return str;
-  if (str.length <= 700000) return str;
-  try {
-    const out = JSON.stringify(deepStrip(JSON.parse(str)));
-    if (out.length <= 900000) return out;
-  } catch(e){}
-  return str.slice(0, 700000);
+  // Remove sempre o conteudo base64 pesado (data:) antes de espelhar na nuvem.
+  // Evita estourar o limite de 1MB do Firestore e impede que um JSON truncado
+  // (corrompido) volte para o localStorage e apague/derreta os pedidos.
+  if (str.indexOf('data:') !== -1){
+    try { str = JSON.stringify(deepStrip(JSON.parse(str))); } catch(e){}
+  }
+  return str;
 }
 function deepStrip(v){
   if (typeof v === 'string') return (v.indexOf('data:') === 0) ? '' : v;
   if (Array.isArray(v)) return v.map(deepStrip);
   if (v && typeof v === 'object'){ const o = {}; for (const k in v) o[k] = deepStrip(v[k]); return o; }
   return v;
+}
+// Valida se um valor vindo da nuvem é JSON íntegro. Impede que um JSON truncado
+// (que as versões antigas gravavam ao cortar o tamanho) apague os pedidos locais.
+function isSafeCloudValue(str){
+  if (typeof str !== 'string') return true;
+  const t = str.trim();
+  if (t === '') return true;
+  const c = t.charAt(0);
+  if (c !== '{' && c !== '[') return true;
+  try { JSON.parse(t); return true; } catch(e){ return false; }
 }
 function localKeys(){
   const out = [];
@@ -216,6 +227,7 @@ async function restoreOnce(){
       const data = d.data() || {};
       const savedAt = Number(data.savedAt || 0);
       if (savedAt > lastSync && typeof data.value === 'string'){
+        if (!isSafeCloudValue(data.value)) return; // ignora JSON corrompido vindo da nuvem
         try { localStorage.setItem(key, data.value); restored++; } catch(e){}
       }
     });
@@ -254,7 +266,10 @@ function startLiveListener(){
           const curSanitized = (curVal == null) ? null : sanitizeForCloud(curVal);
           if (curSanitized !== remoteVal){
             if (remoteVal == null){ try { localStorage.removeItem(key); } catch(e){} }
-            else { try { localStorage.setItem(key, remoteVal); } catch(e){} }
+            else {
+              if (!isSafeCloudValue(remoteVal)) return; // não aplica JSON corrompido da nuvem
+              try { localStorage.setItem(key, remoteVal); } catch(e){}
+            }
             applied = true;
           }
         });
@@ -6015,6 +6030,9 @@ document.addEventListener('DOMContentLoaded', () => {
   let __vendasBooted = false;
   let trocaDiscountApplied = 0;
   let loadedOrderId = null;
+  let vFotosUser = [];
+  let pedidoPendente = null;
+  let pedidoProntoPendente = null;
 
   function fmtMoney(n){ return 'R$ ' + Number(n||0).toLocaleString('pt-BR',{minimumFractionDigits:2,maximumFractionDigits:2}); }
 
@@ -6027,21 +6045,74 @@ document.addEventListener('DOMContentLoaded', () => {
     return isFinite(n) ? n : 0;
   }
 
+  // Remove pedidos com o MESMO id (duplicados gerados por versões antigas, quando
+  // o número sequencial se perdia). Mantém o de status mais avançado (pronto > producao)
+  // e, em empate, o mais recente.
+  function dedupeOrders(orders){
+    if (!Array.isArray(orders)) return orders;
+    function rank(s){ return s === 'pronto' ? 2 : (s === 'producao' ? 1 : 0); }
+    const map = {};
+    const out = [];
+    orders.forEach(function(o){
+      const id = String(o && o.id);
+      if (!id){ out.push(o); return; }
+      const ex = map[id];
+      if (!ex){ map[id] = o; out.push(o); return; }
+      const melhor = (rank(o.status) > rank(ex.status)) ||
+        (rank(o.status) === rank(ex.status) && ((o.criadoEm||0) > (ex.criadoEm||0)));
+      if (melhor){
+        const idx = out.indexOf(ex);
+        if (idx !== -1) out[idx] = o;
+        map[id] = o;
+      }
+    });
+    return out;
+  }
   function loadDB(){
     try {
       const raw = localStorage.getItem(DB_KEY);
       if (raw){
         const parsed = JSON.parse(raw);
         if (parsed && Array.isArray(parsed.orders)){
-          db = { seq: parseInt(parsed.seq)||0, orders: parsed.orders };
+          const orders = dedupeOrders(parsed.orders);
+          db = { seq: parseInt(parsed.seq)||0, orders: orders };
+          if (orders.length !== parsed.orders.length){
+            // Havia duplicados: grava de volta a versão já limpa.
+            try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch(e){}
+          }
         }
       }
     } catch(e){}
   }
   function saveDB(){
-    try { localStorage.setItem(DB_KEY, JSON.stringify(db)); } catch(e){}
+    persistDB();
     takeSnapshot();
     renderAll();
+  }
+  function persistDB(){
+    try { localStorage.setItem(DB_KEY, JSON.stringify(db)); return true; } catch(e){}
+    // Cota do localStorage provavelmente estourada por fotos em base64 (data:).
+    // Remove essas fotos pesadas e tenta gravar de novo, sem perder o pedido.
+    try {
+      let mudou = false;
+      db.orders.forEach(function(o){
+        if (Array.isArray(o.fotos)){
+          const antes = o.fotos.length;
+          o.fotos = o.fotos.filter(function(f){
+            if (typeof f === 'string' && f.indexOf('data:') === 0){ mudou = true; return false; }
+            return true;
+          });
+          if (o.fotos.length !== antes) mudou = true;
+        }
+        if (typeof o.foto === 'string' && o.foto.indexOf('data:') === 0){ delete o.foto; mudou = true; }
+      });
+      if (mudou) localStorage.setItem(DB_KEY, JSON.stringify(db));
+      else console.warn('[saveDB] falha ao persistir (cota/outro erro)');
+      return true;
+    } catch(e2){
+      console.warn('[saveDB] falha ao persistir:', e2 && e2.message);
+      return false;
+    }
   }
   function takeSnapshot(){
     snapshot = {};
@@ -6172,50 +6243,29 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!produto){ toast('Informe a descrição do produto.', 'warn'); $('#v-produto').focus(); return; }
 
       db.seq = (db.seq || 0) + 1;
-      const id = 'PED-' + String(db.seq).padStart(4,'0');
+      let id = 'PED-' + String(db.seq).padStart(4,'0');
+      // Garante um id ÚNICO mesmo que o sequencial tenha se perdido (evita pedidos duplicados).
+      while (db.orders.some(o => String(o.id) === id)) {
+        db.seq = db.seq + 1;
+        id = 'PED-' + String(db.seq).padStart(4,'0');
+      }
       const v = parseMoneyBR($('#v-valorUnit').value);
       const d = parseMoneyBR($('#v-desconto').value);
       const qtd = parseInt($('#v-qtd').value) || 1;
       const total = Math.max(0, v - d);
 
       if (!isFinalizar) {
-        let vRefInterna = '';
-        let vFotos = [];
-        // Busca a imagem da peça no CATÁLOGO (aba Catálogo) em vez da aba Catalisador.
-        const codOrig = $('#v-codOriginal').value.trim();
-        const nossoCod = $('#v-nossoCodigo').value.trim();
-        const descProduto = $('#v-produto').value.trim();
-        const normS = (s) => String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-        const produtosCatalogo = (typeof window.__cat_getProdutos === 'function') ? window.__cat_getProdutos() : [];
-        const findBy = (val) => {
-          if (!val || !Array.isArray(produtosCatalogo)) return null;
-          const v = normS(val);
-          if (!v) return null;
-          return produtosCatalogo.find(p => normS(p.cod) === v || normS(p.nome) === v) || null;
-        };
-        const found = findBy(nossoCod) || findBy(codOrig) || findBy(descProduto);
-        if (found) {
-          vRefInterna = String(found.cod || '');
-          vFotos = (Array.isArray(found.fotos) && found.fotos.length) ? found.fotos.slice().filter(Boolean) : [];
-        }
-        db.orders.unshift({
-          id: id, cliente: cliente,
-          cpf: $('#v-cpf').value.trim(), rg: $('#v-rg').value.trim(), telefone: $('#v-telefone').value.trim(),
-          endereco: $('#v-endereco').value.trim(), bairro: $('#v-bairro').value.trim(),
-          cidade: $('#v-cidade').value.trim(), estado: $('#v-estado').value.trim().toUpperCase(),
-          vendedor: vendedor, pagamento: $('#v-pagamento').value.trim(),
+        // Antes de enviar para produção, deixa o usuário escolher fotos do PC.
+        // Se não escolher, o sistema busca as fotos cadastradas no catálogo.
+        vFotosUser = [];
+        pedidoPendente = {
+          id: id, cliente: cliente, vendedor: vendedor, produto: produto,
           codOriginal: $('#v-codOriginal').value.trim(), nossoCodigo: $('#v-nossoCodigo').value.trim(),
-          valorUnitario: v, desconto: d, total: total,
-          isTroca: $('#v-troca').checked, produto: produto, qtd: qtd,
-          prioridade: $('#v-prioridade').value, obs: $('#v-obs').value.trim(),
-          referencia: vRefInterna, fotos: vFotos,
-          status: 'producao', criadoEm: Date.now(), iniciadoEm: Date.now(),
-          prontoEm: null, produtor: '', lidoVendedor: false, isHistorico: false
-        });
-        saveDB();
-        playChime(660);
-        toast('Pedido ' + id + ' encaminhado para produção!', 'success');
-        loadedOrderId = null;
+          v: v, d: d, qtd: qtd, total: total,
+          isTroca: $('#v-troca').checked, prioridade: $('#v-prioridade').value, obs: $('#v-obs').value.trim()
+        };
+        abrirFotoModal();
+        return;
       } else {
         // Determina as chaves candidatas (referência/código) da peça para checagem de estoque
         let ordemIdx = -1;
@@ -6321,6 +6371,159 @@ document.addEventListener('DOMContentLoaded', () => {
       updateTotal();
     });
   }
+
+  // --- Modal de fotos antes de enviar para produção ---
+  function abrirFotoModal(){
+    var m = $('#v-foto-modal');
+    if (m) m.style.display = 'flex';
+    renderVFotoPreview();
+  }
+  function fecharFotoModal(){
+    var m = $('#v-foto-modal');
+    if (m) m.style.display = 'none';
+    pedidoPendente = null;
+    vFotosUser = [];
+  }
+  function renderVFotoPreview(){
+    var box = $('#v-foto-preview');
+    if (!box) return;
+    if (!vFotosUser.length){
+      box.innerHTML = '<span style="font-size:12px;color:#94a3b8;">Nenhuma foto adicionada — serão usadas as fotos do catálogo.</span>';
+      return;
+    }
+    box.innerHTML = vFotosUser.map(function(f, i){
+      var url = (typeof imgSrc === 'function') ? imgSrc(f, 'w200') : String(f);
+      return '<div style="position:relative;width:82px;height:82px;border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;background:#f1f5f9;">' +
+        '<img src="' + String(url).replace(/"/g,'&quot;') + '" style="width:100%;height:100%;object-fit:cover;display:block;">' +
+        '<button type="button" data-vfoto-rm="' + i + '" style="position:absolute;top:2px;right:2px;width:20px;height:20px;border:none;border-radius:50%;background:rgba(0,0,0,.55);color:#fff;font-size:12px;line-height:1;cursor:pointer;">✕</button>' +
+      '</div>';
+    }).join('');
+    box.querySelectorAll('[data-vfoto-rm]').forEach(function(b){
+      b.addEventListener('click', function(){
+        var i = parseInt(b.getAttribute('data-vfoto-rm'), 10);
+        vFotosUser.splice(i, 1);
+        renderVFotoPreview();
+      });
+    });
+  }
+  function normLoose(s){ return String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').toLowerCase().trim(); }
+  function consoanteKey(s){ return normLoose(s).replace(/[aeiou]/g,''); }
+  // Busca um produto no Catálogo por código ou descrição, tolerante a pequenos erros
+  // de digitação: tenta exato -> parcial -> por consoantes. Só aceita resultado ÚNICO,
+  // para nunca preencher um código errado.
+  function findCatalogoProduto(termo){
+    if (!termo) return null;
+    var produtos = (typeof window.__cat_getProdutos === 'function') ? window.__cat_getProdutos() : [];
+    if (!Array.isArray(produtos) || !produtos.length) return null;
+    var t = normLoose(termo);
+    if (!t) return null;
+    var ex = null;
+    for (var i = 0; i < produtos.length; i++){
+      if (normLoose(produtos[i].cod) === t || normLoose(produtos[i].nome) === t){ ex = produtos[i]; break; }
+    }
+    if (ex) return ex;
+    var cont = produtos.filter(function(p){ var n = normLoose(p.nome); return n.indexOf(t) !== -1 || t.indexOf(n) !== -1; });
+    if (cont.length === 1) return cont[0];
+    var tk = consoanteKey(t);
+    if (tk.length >= 4){
+      var cons = produtos.filter(function(p){ return consoanteKey(p.nome) === tk || consoanteKey(p.cod) === tk; });
+      if (cons.length === 1) return cons[0];
+    }
+    return null;
+  }
+  async function confirmarEnvioProducao(){
+    if (!pedidoPendente) return;
+    var p = pedidoPendente;
+    var confirmBtn = $('#v-foto-confirm');
+    if (confirmBtn){ confirmBtn.disabled = true; confirmBtn.textContent = 'Enviando...'; }
+
+    var vRefInterna = '';
+    var vFotos = [];
+    // Busca a peça no CATÁLOGO (tolerante a erros de digitação).
+    var found = findCatalogoProduto(p.nossoCodigo) || findCatalogoProduto(p.codOriginal) || findCatalogoProduto(p.produto);
+    if (found) {
+      vRefInterna = String(found.cod || '');
+      vFotos = (Array.isArray(found.fotos) && found.fotos.length) ? found.fotos.slice().filter(Boolean) : [];
+    }
+
+    // Escolhe as fotos: as do PC (se o usuário adicionou) ou as do catálogo.
+    // Toda foto em base64 (data:) — tanto do PC quanto do catálogo — é enviada
+    // para o Firebase Storage e guardada como URL curta, para NUNCA estourar a
+    // cota do localStorage/Firestore e travar o botão "Marcar pronto".
+    var fotosOrigem = vFotosUser.length ? vFotosUser : vFotos;
+    var fotosFinal = [];
+    for (var fi = 0; fi < fotosOrigem.length; fi++) {
+      var f = fotosOrigem[fi];
+      if (window.__fbUploadImage && String(f).indexOf('data:') === 0) {
+        try {
+          var up = await window.__fbUploadImage(f, 'pedidos');
+          fotosFinal.push((up && up.ok && up.url) ? up.url : f);
+        } catch(_){ fotosFinal.push(f); }
+      } else {
+        fotosFinal.push(f);
+      }
+    }
+
+    db.orders.unshift({
+      id: p.id, cliente: p.cliente,
+      cpf: '', rg: '', telefone: '', endereco: '', bairro: '', cidade: '', estado: '',
+      vendedor: p.vendedor, pagamento: '',
+      codOriginal: p.codOriginal, nossoCodigo: p.nossoCodigo,
+      valorUnitario: p.v, desconto: p.d, total: p.total,
+      isTroca: p.isTroca, produto: p.produto, qtd: p.qtd,
+      prioridade: p.prioridade, obs: p.obs,
+      referencia: vRefInterna, fotos: fotosFinal,
+      status: 'producao', criadoEm: Date.now(), iniciadoEm: Date.now(),
+      prontoEm: null, produtor: '', lidoVendedor: false, isHistorico: false
+    });
+    saveDB();
+    playChime(660);
+    toast('Pedido ' + p.id + ' encaminhado para produção!', 'success');
+    loadedOrderId = null;
+    pedidoPendente = null;
+    vFotosUser = [];
+    fecharFotoModal();
+    if (confirmBtn){ confirmBtn.disabled = false; confirmBtn.textContent = 'Enviar para produção'; }
+    // Reset do formulário
+    var f = $('#v-order-form');
+    if (f) f.reset();
+    $('#v-qtd').value = '1';
+    $('#v-valorUnit').value = 'R$ 0,00';
+    $('#v-desconto').value = 'R$ 0,00';
+    if ($('#v-vendedor')) $('#v-vendedor').value = window.currentUserNome || window.currentUser || '';
+    trocaDiscountApplied = 0;
+    updateTotal();
+  }
+  window.__vendas_fecharFotoModal = fecharFotoModal;
+  window.__vendas_confirmarEnvio = confirmarEnvioProducao;
+  window.__vendas_abrirSeletorFoto = function(){
+    var fi = $('#v-foto-input'); if (fi) fi.click();
+  };
+  window.__vendas_onFotosSelecionadas = function(input){
+    var files = Array.from((input && input.files) || []);
+    if (input) input.value = '';
+    if (!files.length) return;
+    var pending = files.length;
+    files.forEach(function(file){
+      if (!file.type || file.type.indexOf('image/') !== 0){ pending--; if(!pending) renderVFotoPreview(); return; }
+      var reader = new FileReader();
+      reader.onload = async function(ev){
+        try {
+          var dataUrl = ev.target.result;
+          if (window.__fbCompress){ try { dataUrl = await window.__fbCompress(dataUrl, 900, 0.72); } catch(_){} }
+          if (dataUrl) vFotosUser.push(dataUrl);
+        } catch(_){}
+        pending--;
+        if (!pending) renderVFotoPreview();
+      };
+      reader.onerror = function(){ pending--; if(!pending) renderVFotoPreview(); };
+      reader.readAsDataURL(file);
+    });
+  };
+  window.__vendas_removerFotoPedido = function(i){
+    vFotosUser.splice(i, 1);
+    renderVFotoPreview();
+  };
 
   const valorUnitEl = $('#v-valorUnit');
   const descontoEl = $('#v-desconto');
@@ -6456,21 +6659,83 @@ document.addEventListener('DOMContentLoaded', () => {
   }));
 
   window.__vendas_marcarPronto = function(id){
-    const o = db.orders.find(x => x.id === id);
-    if (!o || o.status !== 'producao') return;
-    const produtor = prompt('Nome de quem produziu a peça?', '');
-    if (produtor === null) return;
-    o.status = 'pronto';
-    o.prontoEm = Date.now();
-    o.produtor = (produtor || '').trim();
-    o.lidoVendedor = false;
-    saveDB();
-    if (typeof window.__addEstoque === 'function') {
-      const codigo = (o.referencia || o.nossoCodigo || o.codOriginal || o.produto || '').toString().trim();
-      if (codigo) { try { window.__addEstoque(codigo, o.produto || codigo, o.qtd || 1); } catch(e){} }
+    try {
+      // Localiza EXATAMENTE o pedido clicado (ids são únicos após a limpeza).
+      const o = db.orders.find(x => x.id === id);
+      if (!o) { toast('Pedido ' + id + ' não encontrado no sistema.', 'warn'); return; }
+      if (o.status !== 'producao') {
+        // Já foi concluído antes: remove o registro duplicado/órfão da lista.
+        db.orders = db.orders.filter(x => x.id !== id);
+        saveDB();
+        playChime(720);
+        toast(id + ' já estava concluído — registro duplicado removido.', 'info');
+        return;
+      }
+      // Pede o nome de quem produziu a peça ANTES de finalizar (obrigatório).
+      pedidoProntoPendente = id;
+      const inp = $('#v-produtor-nome');
+      if (inp) { inp.value = window.currentUserNome || window.currentUser || ''; }
+      abrirProdutorModal();
+    } catch(err) {
+      console.error('[marcarPronto]', err);
+      toast('Erro ao abrir confirmação: ' + (err && err.message ? err.message : err), 'warn');
     }
-    playChime(1040);
-    toast(id + ' finalizado por ' + (o.produtor||'—') + '! Retornado para Vendas, enviado ao Histórico e ao Estoque.', 'success');
+  };
+
+  function abrirProdutorModal(){
+    const m = $('#v-produtor-modal');
+    if (m) m.style.display = 'flex';
+    const inp = $('#v-produtor-nome');
+    if (inp) setTimeout(function(){ try { inp.focus(); } catch(e){} }, 60);
+  }
+  function fecharProdutorModal(){
+    const m = $('#v-produtor-modal');
+    if (m) m.style.display = 'none';
+    pedidoProntoPendente = null;
+  }
+  window.__vendas_fecharProdutorModal = fecharProdutorModal;
+  window.__vendas_confirmarPronto = function(){
+    try {
+      const id = pedidoProntoPendente;
+      if (!id) return;
+      const nome = ($('#v-produtor-nome') ? $('#v-produtor-nome').value : '').trim();
+      if (!nome){
+        toast('Informe o nome de quem produziu a peça.', 'warn');
+        const inp = $('#v-produtor-nome');
+        if (inp) inp.focus();
+        return;
+      }
+      const o = db.orders.find(x => x.id === id);
+      if (!o) { toast('Pedido ' + id + ' não encontrado.', 'warn'); fecharProdutorModal(); return; }
+      if (o.status !== 'producao') { toast('Pedido ' + id + ' já não está mais em produção.', 'warn'); fecharProdutorModal(); return; }
+
+      // Encontra a peça no catálogo para corrigir a referência e o nome no estoque.
+      const cat = findCatalogoProduto(o.referencia) || findCatalogoProduto(o.nossoCodigo) || findCatalogoProduto(o.codOriginal) || findCatalogoProduto(o.produto);
+      const catCod = cat ? String(cat.cod || '') : '';
+      const catNome = cat ? String(cat.nome || catCod) : String(o.produto || '');
+      if (catCod) {
+        o.referencia = catCod;
+        if (!String(o.nossoCodigo || '').trim()) o.nossoCodigo = catCod;
+      }
+
+      o.status = 'pronto';
+      o.prontoEm = Date.now();
+      o.produtor = nome;
+      o.lidoVendedor = false;
+      saveDB();
+
+      if (typeof window.__addEstoque === 'function') {
+        const codigoEstoque = catCod || (o.referencia || o.nossoCodigo || o.codOriginal || o.produto || '').toString().trim();
+        if (codigoEstoque) { try { window.__addEstoque(codigoEstoque, catNome || codigoEstoque, o.qtd || 1); } catch(e){} }
+      }
+
+      fecharProdutorModal();
+      playChime(1040);
+      toast(id + ' finalizado por ' + nome + '! Estoque abastecido e pedido retornado para Vendas.', 'success');
+    } catch(err) {
+      console.error('[confirmarPronto]', err);
+      toast('Erro ao finalizar: ' + (err && err.message ? err.message : err), 'warn');
+    }
   };
 
   window.__vendas_fotosPedido = function(id){
@@ -6486,6 +6751,16 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!f) return;
     const url = (typeof imgSrc === 'function') ? imgSrc(f, 'w1600') : String(f);
     if (typeof openFullscreenImage === 'function') openFullscreenImage(url);
+  };
+
+  window.__vendas_excluirPedido = function(id){
+    const idx = db.orders.findIndex(x => x.id === id);
+    if (idx === -1) { toast('Pedido não encontrado.', 'warn'); return; }
+    if (!confirm('Excluir o pedido ' + id + '?\nEsta ação não pode ser desfeita.')) return;
+    db.orders.splice(idx, 1);
+    saveDB();
+    playChime(720);
+    toast('Pedido ' + id + ' excluído.', 'success');
   };
 
   window.__vendas_excluirHistorico = function(id){
@@ -6512,7 +6787,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const panel = $('#v-notif-panel');
     const ready = db.orders.filter(o => o.status==='pronto' && !o.isHistorico).slice(0,12);
     let stockAlerts = [];
-    try { stockAlerts = JSON.parse(localStorage.getItem('estoque_alertas_v1') || '[]'); } catch(_){}
+    const bellAdmOuProg = window.currentUser === 'PROGRAMADOR' || String(window.currentUserType || '').toUpperCase() === 'ADM';
+    if (bellAdmOuProg) {
+      try { stockAlerts = JSON.parse(localStorage.getItem('estoque_alertas_v1') || '[]'); } catch(_){}
+    }
     let html = '';
     if (ready.length > 0){
       html += '<div class="v-notif-head">Pedidos prontos</div>';
@@ -7021,6 +7299,10 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderLowStockBanner(){
     const el = $('#v-lowstock-banner');
     if (!el) return;
+    // Mostra os alertas de estoque baixo SOMENTE para ADM e PROGRAMADOR.
+    const isAdmOuProg = window.currentUser === 'PROGRAMADOR' || String(window.currentUserType || '').toUpperCase() === 'ADM';
+    if (!isAdmOuProg){ el.innerHTML = ''; el.style.display = 'none'; return; }
+    el.style.display = '';
     let alerts = [];
     try { alerts = JSON.parse(localStorage.getItem('estoque_alertas_v1') || '[]'); } catch(_){}
     if (!alerts.length){ el.innerHTML = ''; return; }
@@ -7114,6 +7396,8 @@ document.addEventListener('DOMContentLoaded', () => {
       else if (showCatalogo && tabCatalogo) tabCatalogo.click();
       else if (showCaixa && tabCaixa) tabCaixa.click();
     }
+    // Reavalia o banner de estoque baixo (visível só para ADM/PROGRAMADOR).
+    renderLowStockBanner();
   };
   function boot(){
     loadDB();
@@ -8179,6 +8463,44 @@ document.addEventListener('DOMContentLoaded', () => {
   if (printBtn) printBtn.addEventListener('click', printPDF);
 })();
 </script>
+
+<!-- MODAL DE FOTOS DO PEDIDO (antes de enviar para produção) -->
+<div id="v-foto-modal" onclick="if(event.target===this)window.__vendas_fecharFotoModal()" style="display:none;position:fixed;inset:0;background:rgba(10,20,38,.62);z-index:3000;align-items:center;justify-content:center;padding:16px;">
+  <div style="background:#fff;border-radius:14px;width:100%;max-width:520px;max-height:90vh;overflow:auto;box-shadow:0 24px 60px rgba(0,0,0,.4);display:flex;flex-direction:column;">
+    <div style="padding:16px 20px;border-bottom:1px solid #eef2f6;display:flex;align-items:center;justify-content:space-between;">
+      <h3 style="margin:0;font-size:16px;color:#0f2338;">Fotos do pedido</h3>
+      <button type="button" onclick="window.__vendas_fecharFotoModal()" style="background:none;border:none;font-size:20px;line-height:1;cursor:pointer;color:#94a3b8;">✕</button>
+    </div>
+    <div style="padding:18px 20px;">
+      <p style="font-size:12.5px;color:#64748b;margin:0 0 12px;line-height:1.5;">Adicione uma ou mais fotos da peça pelo seu computador. Se você não adicionar nenhuma foto, o sistema vai enviar as fotos já cadastradas no <b>catálogo</b>.</p>
+      <button type="button" onclick="window.__vendas_abrirSeletorFoto()" style="width:100%;padding:14px;border:1.5px dashed #cbd5e1;background:#f8fafc;border-radius:10px;cursor:pointer;color:#1d4ed8;font-weight:600;font-size:13px;">📷 Adicionar foto do computador</button>
+      <input type="file" id="v-foto-input" accept="image/*" multiple onchange="window.__vendas_onFotosSelecionadas(this)" style="display:none;">
+      <div id="v-foto-preview" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;"></div>
+    </div>
+    <div style="padding:14px 20px;border-top:1px solid #eef2f6;display:flex;gap:10px;justify-content:flex-end;">
+      <button type="button" onclick="window.__vendas_fecharFotoModal()" style="padding:10px 16px;border:1px solid #cbd5e1;background:#fff;border-radius:8px;cursor:pointer;color:#475569;font-size:13px;">Cancelar</button>
+      <button type="button" onclick="window.__vendas_confirmarEnvio()" style="padding:10px 18px;border:1px solid #0f9d58;background:#0f9d58;border-radius:8px;cursor:pointer;color:#fff;font-size:13px;font-weight:600;">Enviar para produção</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL DE PRODUTOR (antes de marcar pronto) -->
+<div id="v-produtor-modal" onclick="if(event.target===this)window.__vendas_fecharProdutorModal()" style="display:none;position:fixed;inset:0;background:rgba(10,20,38,.62);z-index:3100;align-items:center;justify-content:center;padding:16px;">
+  <div style="background:#fff;border-radius:14px;width:100%;max-width:440px;box-shadow:0 24px 60px rgba(0,0,0,.4);display:flex;flex-direction:column;">
+    <div style="padding:16px 20px;border-bottom:1px solid #eef2f6;display:flex;align-items:center;justify-content:space-between;">
+      <h3 style="margin:0;font-size:16px;color:#0f2338;">Quem produziu a peça?</h3>
+      <button type="button" onclick="window.__vendas_fecharProdutorModal()" style="background:none;border:none;font-size:20px;line-height:1;cursor:pointer;color:#94a3b8;">✕</button>
+    </div>
+    <div style="padding:18px 20px;">
+      <p style="font-size:12.5px;color:#64748b;margin:0 0 12px;line-height:1.5;">Informe o <b>nome de quem produziu</b> esta peça antes de encaminhá-la de volta para Vendas.</p>
+      <input type="text" id="v-produtor-nome" placeholder="Nome do produtor" onkeydown="if(event.key==='Enter')window.__vendas_confirmarPronto()" style="width:100%;height:44px;border:1px solid #cbd5e1;border-radius:10px;padding:0 14px;font-size:14px;font-family:inherit;color:#0f172a;" />
+    </div>
+    <div style="padding:14px 20px;border-top:1px solid #eef2f6;display:flex;gap:10px;justify-content:flex-end;">
+      <button type="button" onclick="window.__vendas_fecharProdutorModal()" style="padding:10px 16px;border:1px solid #cbd5e1;background:#fff;border-radius:8px;cursor:pointer;color:#475569;font-size:13px;">Cancelar</button>
+      <button type="button" onclick="window.__vendas_confirmarPronto()" style="padding:10px 18px;border:1px solid #0f9d58;background:#0f9d58;border-radius:8px;cursor:pointer;color:#fff;font-size:13px;font-weight:600;">Concluir pedido</button>
+    </div>
+  </div>
+</div>
 
 </body>
 </html>
