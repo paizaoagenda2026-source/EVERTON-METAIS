@@ -2106,29 +2106,23 @@ window.__getCamStream = function(facingMode){
             <div class="v-card-body">
               <form id="v-order-form">
                 <div class="v-field"><label>Nome do Cliente *</label><input type="text" id="v-cliente" required autocomplete="off"></div>
-                <div class="v-row">
-                  <div class="v-field"><label>CPF</label><input type="text" id="v-cpf" autocomplete="off"></div>
-                  <div class="v-field"><label>RG</label><input type="text" id="v-rg" autocomplete="off"></div>
-                </div>
-                <div class="v-field"><label>Telefone</label><input type="text" id="v-telefone" autocomplete="off"></div>
-                <div class="v-field"><label>Endereço Completo</label><input type="text" id="v-endereco" autocomplete="off"></div>
-                <div class="v-row">
-                  <div class="v-field"><label>Bairro</label><input type="text" id="v-bairro" autocomplete="off"></div>
-                  <div class="v-field"><label>Cidade</label><input type="text" id="v-cidade" autocomplete="off"></div>
-                </div>
-                <div class="v-row">
-                  <div class="v-field"><label>Estado</label><input type="text" id="v-estado" maxlength="2" style="text-transform:uppercase" autocomplete="off"></div>
-                  <div class="v-field"><label>Nome do Vendedor *</label><input type="text" id="v-vendedor" required autocomplete="off"></div>
-                </div>
-                <div class="v-field"><label>Forma de Pagamento</label><input type="text" id="v-pagamento" autocomplete="off"></div>
-                <div class="v-row">
-                  <div class="v-field"><label>Cód. Original</label><input type="text" id="v-codOriginal" autocomplete="off" spellcheck="false"><div style="font-size:10.5px;color:#93a2b3;margin-top:3px">Marque TROCA para aplicar 20% de desconto</div></div>
-                  <div class="v-field"><label>Nosso Código</label><input type="text" id="v-nossoCodigo" autocomplete="off"></div>
-                </div>
+                <input type="hidden" id="v-cpf">
+                <input type="hidden" id="v-rg">
+                <input type="hidden" id="v-telefone">
+                <input type="hidden" id="v-endereco">
+                <input type="hidden" id="v-bairro">
+                <input type="hidden" id="v-cidade">
+                <input type="hidden" id="v-estado">
+                <input type="hidden" id="v-pagamento">
+                <div class="v-field"><label>Nome do Vendedor *</label><input type="text" id="v-vendedor" required autocomplete="off"></div>
                 <div class="v-field" style="position:relative;">
                   <label>Descrição do Produto *</label>
                   <input type="text" id="v-produto" required autocomplete="off">
                   <div id="v-catalogo-sugestoes" style="display:none;position:absolute;top:100%;left:0;right:0;z-index:80;background:#fff;border:1px solid #e2e7ee;border-radius:8px;box-shadow:0 10px 28px rgba(16,32,48,.18);max-height:260px;overflow:auto;"></div>
+                </div>
+                <div class="v-row">
+                  <div class="v-field"><label>Cód. Original</label><input type="text" id="v-codOriginal" autocomplete="off" spellcheck="false"><div style="font-size:10.5px;color:#93a2b3;margin-top:3px">Marque TROCA para aplicar 20% de desconto</div></div>
+                  <div class="v-field"><label>Nosso Código</label><input type="text" id="v-nossoCodigo" autocomplete="off"></div>
                 </div>
                 <div class="v-row-3">
                   <div class="v-field"><label>Qtd. *</label><input type="number" id="v-qtd" min="1" value="1" required></div>
@@ -6186,19 +6180,23 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (!isFinalizar) {
         let vRefInterna = '';
-        let vFoto = '';
-        if (typeof DATA !== 'undefined' && Array.isArray(DATA)) {
-          const codOrig = $('#v-codOriginal').value.trim();
-          const nossoCod = $('#v-nossoCodigo').value.trim();
-          const findByVal = (val) => {
-            if (!val) return null;
-            return DATA.find(d =>
-              (Array.isArray(d.cod) && d.cod.some(c => String(c).includes(val))) ||
-              (d.ref != null && String(d.ref) === val)
-            ) || null;
-          };
-          const found = findByVal(codOrig) || findByVal(nossoCod);
-          if (found) { vRefInterna = String(found.ref || ''); vFoto = String(found.img || ''); }
+        let vFotos = [];
+        // Busca a imagem da peça no CATÁLOGO (aba Catálogo) em vez da aba Catalisador.
+        const codOrig = $('#v-codOriginal').value.trim();
+        const nossoCod = $('#v-nossoCodigo').value.trim();
+        const descProduto = $('#v-produto').value.trim();
+        const normS = (s) => String(s == null ? '' : s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+        const produtosCatalogo = (typeof window.__cat_getProdutos === 'function') ? window.__cat_getProdutos() : [];
+        const findBy = (val) => {
+          if (!val || !Array.isArray(produtosCatalogo)) return null;
+          const v = normS(val);
+          if (!v) return null;
+          return produtosCatalogo.find(p => normS(p.cod) === v || normS(p.nome) === v) || null;
+        };
+        const found = findBy(nossoCod) || findBy(codOrig) || findBy(descProduto);
+        if (found) {
+          vRefInterna = String(found.cod || '');
+          vFotos = (Array.isArray(found.fotos) && found.fotos.length) ? found.fotos.slice().filter(Boolean) : [];
         }
         db.orders.unshift({
           id: id, cliente: cliente,
@@ -6210,7 +6208,7 @@ document.addEventListener('DOMContentLoaded', () => {
           valorUnitario: v, desconto: d, total: total,
           isTroca: $('#v-troca').checked, produto: produto, qtd: qtd,
           prioridade: $('#v-prioridade').value, obs: $('#v-obs').value.trim(),
-          referencia: vRefInterna, foto: vFoto,
+          referencia: vRefInterna, fotos: vFotos,
           status: 'producao', criadoEm: Date.now(), iniciadoEm: Date.now(),
           prontoEm: null, produtor: '', lidoVendedor: false, isHistorico: false
         });
@@ -6475,10 +6473,18 @@ document.addEventListener('DOMContentLoaded', () => {
     toast(id + ' finalizado por ' + (o.produtor||'—') + '! Retornado para Vendas, enviado ao Histórico e ao Estoque.', 'success');
   };
 
-  window.__vendas_ampliarFoto = function(id){
+  window.__vendas_fotosPedido = function(id){
     const o = db.orders.find(x => x.id === id);
-    if (!o || !o.foto) return;
-    const url = (typeof imgSrc === 'function') ? imgSrc(o.foto, 'w1600') : String(o.foto);
+    if (!o) return [];
+    if (Array.isArray(o.fotos) && o.fotos.length) return o.fotos.filter(Boolean);
+    if (o.foto) return [o.foto];
+    return [];
+  };
+  window.__vendas_abrirFoto = function(id, index){
+    const fotos = window.__vendas_fotosPedido(id);
+    const f = fotos[index];
+    if (!f) return;
+    const url = (typeof imgSrc === 'function') ? imgSrc(f, 'w1600') : String(f);
     if (typeof openFullscreenImage === 'function') openFullscreenImage(url);
   };
 
@@ -6617,12 +6623,17 @@ document.addEventListener('DOMContentLoaded', () => {
       ? '<div class="v-ord-line" style="font-size:11.5px;color:#1d4ed8;font-weight:600">Ref. interna: #' + esc(o.referencia) + '</div>'
       : '';
     let fotoBlock = '';
-    if (o.foto) {
-      const fotoUrl = (typeof imgSrc === 'function') ? imgSrc(o.foto, 'w400') : String(o.foto);
-      fotoBlock = '<div style="margin:8px 0 4px;border:1px solid #e2e7ee;border-radius:8px;overflow:hidden;cursor:zoom-in;background:#f4f6f9;position:relative;" onclick="window.__vendas_ampliarFoto(\'' + esc(o.id) + '\')">' +
-        '<img src="' + esc(fotoUrl) + '" alt="Foto da peça" style="width:100%;height:150px;object-fit:contain;display:block;" onerror="this.style.display=\'none\'">' +
-        '<div style="position:absolute;right:6px;bottom:6px;background:rgba(0,0,0,0.55);color:#fff;font-size:10px;font-weight:600;padding:2px 8px;border-radius:12px;">🔍 Ampliar</div>' +
-      '</div>';
+    const fotosPedido = (Array.isArray(o.fotos) && o.fotos.length) ? o.fotos.filter(Boolean) : (o.foto ? [o.foto] : []);
+    if (fotosPedido.length) {
+      fotoBlock = '<div style="margin:8px 0 4px;display:flex;flex-wrap:wrap;gap:6px;">';
+      fotosPedido.forEach(function(f, idx){
+        const fotoUrl = (typeof imgSrc === 'function') ? imgSrc(f, 'w400') : String(f);
+        fotoBlock += '<div style="flex:1 1 calc(50% - 3px);min-width:90px;box-sizing:border-box;border:1px solid #e2e7ee;border-radius:8px;overflow:hidden;cursor:zoom-in;background:#f4f6f9;position:relative;" onclick="window.__vendas_abrirFoto(\'' + esc(o.id) + '\', ' + idx + ')">' +
+          '<img src="' + esc(fotoUrl) + '" alt="Foto ' + (idx + 1) + '" style="width:100%;height:110px;object-fit:contain;display:block;" onerror="this.style.display=\'none\'">' +
+          '<div style="position:absolute;right:4px;bottom:4px;background:rgba(0,0,0,0.55);color:#fff;font-size:9px;font-weight:600;padding:1px 6px;border-radius:10px;">' + (idx + 1) + '/' + fotosPedido.length + '</div>' +
+        '</div>';
+      });
+      fotoBlock += '</div>';
     }
     return '<div class="v-kcard ' + prioCls + '">' +
       '<div class="v-ord-head"><span class="v-ord-id">' + esc(o.id) + '</span>' + (prioLabel ? '<span class="v-ord-prio ' + o.prioridade + '">' + prioLabel + '</span>' : '') + (o.isTroca ? '<span class="v-ord-tag-troca">TROCA</span>' : '') + '</div>' +
