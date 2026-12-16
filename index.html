@@ -6800,6 +6800,14 @@ document.addEventListener('DOMContentLoaded', () => {
   window.__vendas_excluirHistorico = function(id){
     const idx = db.orders.findIndex(x => x.id === id);
     if (idx === -1) return;
+    // Programador apaga qualquer lançamento do sistema sem senha.
+    if (window.currentUser === 'PROGRAMADOR') {
+      db.orders.splice(idx, 1);
+      saveDB();
+      playChime(720);
+      toast('Lançamento ' + id + ' excluído.', 'success');
+      return;
+    }
     const p = prompt('Digite a senha do Programador ou ADM para excluir este lançamento:');
     if (p === null) return;
     const U = window.USERS || {};
@@ -7908,7 +7916,7 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     list.innerHTML = '<div class="v-hist-scroll"><table class="v-hist-table"><thead><tr>' +
-      '<th>Data</th><th>Qtd</th><th>Código</th><th>Descrição</th><th>Vendedor</th><th>Produtor</th><th>Origem</th>' +
+      '<th>Data</th><th>Qtd</th><th>Código</th><th>Descrição</th><th>Vendedor</th><th>Produtor</th><th>Origem</th><th></th>' +
       '</tr></thead><tbody>' + items.map(function(r){
         const isProd = r.origem === 'producao';
         const color = isProd ? '#1d4ed8' : '#0f9d58';
@@ -7922,6 +7930,7 @@ document.addEventListener('DOMContentLoaded', () => {
           '<td style="' + up + '">' + esc(r.vendedor) + '</td>' +
           '<td style="' + up + '">' + esc(r.produtor || '—') + '</td>' +
           '<td style="' + up + ';font-weight:600;">' + esc(origemLabel) + '</td>' +
+          '<td><button type="button" class="hist-del" onclick="window.__excluirHistoricoEstoque(' + r.ts + ')" title="Excluir lançamento">🗑</button></td>' +
         '</tr>';
       }).join('') + '</tbody></table></div>';
   };
@@ -7943,6 +7952,42 @@ document.addEventListener('DOMContentLoaded', () => {
     saveHistEstoque();
     try { window.__renderHistoricoEstoque(); } catch(e){}
     return true;
+  };
+
+  window.__excluirHistoricoEstoque = function(ts){
+    const idx = histEstoque.findIndex(r => (r.ts === ts) || String(r.ts) === String(ts));
+    if (idx === -1) {
+      if (window.__vendas_toast) window.__vendas_toast('Lançamento não encontrado.', 'warn');
+      else alert('Lançamento não encontrado.');
+      return;
+    }
+    // Programador apaga qualquer lançamento sem senha.
+    if (window.currentUser === 'PROGRAMADOR') {
+      histEstoque.splice(idx, 1);
+      saveHistEstoque();
+      try { window.__renderHistoricoEstoque(); } catch(e){}
+      if (window.__vendas_toast) window.__vendas_toast('Lançamento excluído.', 'success');
+      else alert('Lançamento excluído.');
+      return;
+    }
+    const p = prompt('Digite a senha do ADM ou Programador para excluir este lançamento:');
+    if (p === null) return;
+    const U = window.USERS || {};
+    let autorizado = false;
+    for (const k in U) {
+      const u = U[k];
+      if (u && u.type === 'ADM' && u.pass === p) { autorizado = true; break; }
+    }
+    if (!autorizado) {
+      if (window.__vendas_toast) window.__vendas_toast('Senha incorreta.', 'warn');
+      else alert('Senha incorreta.');
+      return;
+    }
+    histEstoque.splice(idx, 1);
+    saveHistEstoque();
+    try { window.__renderHistoricoEstoque(); } catch(e){}
+    if (window.__vendas_toast) window.__vendas_toast('Lançamento excluído.', 'success');
+    else alert('Lançamento excluído.');
   };
 
   (function initHistEstoque(){
