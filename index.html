@@ -1771,6 +1771,7 @@ window.__getCamStream = function(facingMode){
           <label><input type="checkbox" data-perm="premium_catalogo"> Premium - Catálogo</label>
           <label><input type="checkbox" data-perm="premium_caixa"> Premium - Fluxo de Caixa</label>
           <label><input type="checkbox" data-perm="premium_estoque"> Premium - Estoque</label>
+          <label><input type="checkbox" data-perm="premium_historico_estoque"> Premium - Histórico de Estoque</label>
           <label><input type="checkbox" data-perm="dados_cliente_carrinho"> Dados do Cliente (Carrinho)</label>
         </div>
       </div>
@@ -2057,6 +2058,7 @@ window.__getCamStream = function(facingMode){
         <button type="button" class="v-tab" data-vtab="historico">Histórico</button>
         <button type="button" class="v-tab" data-vtab="caixa">Fluxo de Caixa</button>
         <button type="button" class="v-tab" data-vtab="estoque">Estoque</button>
+        <button type="button" class="v-tab" data-vtab="historico_estoque">Histórico de Estoque</button>
         <button type="button" class="v-tab" data-vtab="catalogo">Catálogo</button>
         <button type="button" class="v-tab" data-vtab="dashboard">Dashboard</button>
       </nav>
@@ -2206,6 +2208,19 @@ window.__getCamStream = function(facingMode){
           <div class="v-card-head"><h2>Histórico de Vendas</h2><span class="vsub" id="v-hist-count">0 vendas</span><button type="button" id="v-hist-pdf-btn" class="v-btn sm arch" style="margin-left:auto">📄 Gerar PDF</button></div>
           <div class="v-hist-search"><input type="text" id="v-hist-search" placeholder="Buscar por cliente, telefone, vendedor, produto, código…" autocomplete="off"></div>
           <div id="v-hist-list"></div>
+        </section>
+      </div>
+
+      <div class="v-view hidden" id="v-view-historico-estoque">
+        <div class="v-stats">
+          <div class="v-stat"><div class="lbl">Total da Produção</div><div class="val" id="v-he-producao">0</div></div>
+          <div class="v-stat"><div class="lbl">Total Vendas Estoque</div><div class="val" id="v-he-vendas-estoque">0</div></div>
+          <div class="v-stat"><div class="lbl">Peças no Estoque</div><div class="val" id="v-he-pecas-estoque">0</div></div>
+        </div>
+        <section class="v-card">
+          <div class="v-card-head"><h2>Histórico de Estoque</h2><span class="vsub" id="v-hist-estoque-count">0 registros</span></div>
+          <div class="v-hist-search"><input type="text" id="v-hist-estoque-search" placeholder="Buscar por código, descrição, vendedor, produtor ou origem" autocomplete="off"></div>
+          <div id="v-hist-estoque-list"></div>
         </section>
       </div>
 
@@ -3785,7 +3800,7 @@ document.addEventListener('DOMContentLoaded', () => {
   'use strict';
   const LS_KEY_USERS = 'paizao_usuarios';
   const ALL_TABS = ['catalisador','novo','po','compravendapo','pesquisa','cadastro','cotacoes','usuarios','auditoria','carrinho','historicocompras','vendas'];
-  const EXTRA_PERMS = ['dados_cliente_carrinho', 'premium_vendas', 'premium_producao', 'premium_historico', 'premium_catalogo', 'premium_caixa', 'premium_estoque'];
+  const EXTRA_PERMS = ['dados_cliente_carrinho', 'premium_vendas', 'premium_producao', 'premium_historico', 'premium_catalogo', 'premium_caixa', 'premium_estoque', 'premium_historico_estoque'];
   const DEFAULT_EVERTON = { pass: '986533990', role: 'admin', type: 'ADM', label: 'Administrador', permissions: ALL_TABS.slice().concat(EXTRA_PERMS), selfie: '', nome: 'Everton' };
   const DEFAULT_PROG = { pass: '080888', role: 'total', type: 'ADM', label: 'Acesso Total', permissions: ALL_TABS.slice().concat(EXTRA_PERMS), selfie: '', nome: 'Programador' };
   let USERS = {};
@@ -4343,7 +4358,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return userKey;
   }
   const TIPO_META = {
-    ADM: { role: 'admin', label: 'Administrador', permissions: ['catalisador','novo','po','compravendapo','pesquisa','cadastro','cotacoes','usuarios','auditoria','carrinho','historicocompras','vendas','dados_cliente_carrinho','premium_vendas','premium_producao','premium_historico','premium_catalogo','premium_caixa','premium_estoque'] },
+    ADM: { role: 'admin', label: 'Administrador', permissions: ['catalisador','novo','po','compravendapo','pesquisa','cadastro','cotacoes','usuarios','auditoria','carrinho','historicocompras','vendas','dados_cliente_carrinho','premium_vendas','premium_producao','premium_historico','premium_catalogo','premium_caixa','premium_estoque','premium_historico_estoque'] },
     COMPRADOR: { role: 'comprador', label: 'Comprador', permissions: ['pesquisa','po','carrinho'] },
     AGREGADO: { role: 'agregado', label: 'Agregado', permissions: ['pesquisa','po','carrinho'] },
     AGREGADO2: { role: 'agregado2', label: 'Agregado 2', permissions: ['pesquisa','po','carrinho'] },
@@ -4583,7 +4598,7 @@ document.addEventListener('DOMContentLoaded', () => {
   usrTipo.addEventListener('change', () => {
     const t = usrTipo.value;
     const defaults = {
-      ADM: ['catalisador','novo','po','compravendapo','pesquisa','cadastro','cotacoes','usuarios','auditoria','carrinho','historicocompras','vendas','dados_cliente_carrinho','premium_vendas','premium_producao','premium_historico','premium_catalogo','premium_caixa','premium_estoque'],
+      ADM: ['catalisador','novo','po','compravendapo','pesquisa','cadastro','cotacoes','usuarios','auditoria','carrinho','historicocompras','vendas','dados_cliente_carrinho','premium_vendas','premium_producao','premium_historico','premium_catalogo','premium_caixa','premium_estoque','premium_historico_estoque'],
       COMPRADOR: ['pesquisa', 'po', 'carrinho'],
       AGREGADO: ['pesquisa', 'po', 'carrinho'],
       AGREGADO2: ['pesquisa', 'po', 'carrinho'],
@@ -6322,6 +6337,25 @@ document.addEventListener('DOMContentLoaded', () => {
         if (ordemIdx !== -1){ produtorVenda = db.orders[ordemIdx].produtor || ''; }
 
         saveDB();
+
+        // Registra a saída da peça no Histórico de Estoque.
+        // origem 'producao' = peça que passou pela produção (letras azuis);
+        // origem 'estoque' = peça que já tinha saldo no estoque (letras verdes).
+        try {
+          if (typeof window.__addHistoricoEstoque === 'function'){
+            window.__addHistoricoEstoque({
+              data: new Date().toISOString().slice(0,10),
+              ts: finalizadoEm,
+              quantidade: qtd,
+              codigo: codigo || '',
+              descricao: produto,
+              vendedor: vendedor,
+              produtor: (ordemIdx !== -1) ? produtorVenda : '',
+              origem: (ordemIdx !== -1) ? 'producao' : 'estoque'
+            });
+          }
+        } catch(e){ console.warn('[histEstoque]', e); }
+
         playChime(880);
         toast('Venda finalizada e lançada no fluxo de caixa!', 'success');
 
@@ -6836,14 +6870,17 @@ document.addEventListener('DOMContentLoaded', () => {
     const ve = $('#v-view-estoque');
     const vct = $('#v-view-catalogo');
     const vd = $('#v-view-dashboard');
+    const vhe = $('#v-view-historico-estoque');
     if (vv) vv.classList.toggle('hidden', t !== 'vendas');
     if (vp) vp.classList.toggle('hidden', t !== 'producao');
     if (vh) vh.classList.toggle('hidden', t !== 'historico');
     if (vc) vc.classList.toggle('hidden', t !== 'caixa');
     if (ve) ve.classList.toggle('hidden', t !== 'estoque');
+    if (vhe) vhe.classList.toggle('hidden', t !== 'historico_estoque');
     if (vct) vct.classList.toggle('hidden', t !== 'catalogo');
     if (vd) vd.classList.toggle('hidden', t !== 'dashboard');
     if (t === 'historico') renderHistorico();
+    if (t === 'historico_estoque') { if (window.__renderHistoricoEstoque) { try { window.__renderHistoricoEstoque(); } catch(e){} } }
     if (t === 'catalogo') { if (window.__cat_render) { try { window.__cat_render(); } catch(e){} } }
     if (t === 'dashboard') { if (window.__dash_render) { try { window.__dash_render(); } catch(e){} } }
   }));
@@ -7362,6 +7399,7 @@ document.addEventListener('DOMContentLoaded', () => {
     let showCatalogo = perms.includes('premium_catalogo');
     let showCaixa = perms.includes('premium_caixa');
     let showEstoque = perms.includes('premium_estoque');
+    let showHistoricoEstoque = perms.includes('premium_historico_estoque');
 
     if (isAdm && !showVendas && !showProducao && !showHistorico) {
       showVendas = showProducao = showHistorico = true;
@@ -7369,6 +7407,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (isAdm) showCatalogo = true;
     if (isAdm) showCaixa = true;
     if (isAdm) showEstoque = true;
+    if (isAdm) showHistoricoEstoque = true;
     const showDashboard = isAdm;
 
     const tabVendas = document.querySelector('.v-tab[data-vtab="vendas"]');
@@ -7377,6 +7416,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const tabCatalogo = document.querySelector('.v-tab[data-vtab="catalogo"]');
     const tabCaixa = document.querySelector('.v-tab[data-vtab="caixa"]');
     const tabEstoque = document.querySelector('.v-tab[data-vtab="estoque"]');
+    const tabHistEstoque = document.querySelector('.v-tab[data-vtab="historico_estoque"]');
     const tabDashboard = document.querySelector('.v-tab[data-vtab="dashboard"]');
 
     if (tabVendas) tabVendas.style.display = showVendas ? 'flex' : 'none';
@@ -7385,6 +7425,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (tabCatalogo) tabCatalogo.style.display = showCatalogo ? 'flex' : 'none';
     if (tabCaixa) tabCaixa.style.display = showCaixa ? 'flex' : 'none';
     if (tabEstoque) tabEstoque.style.display = showEstoque ? 'flex' : 'none';
+    if (tabHistEstoque) tabHistEstoque.style.display = showHistoricoEstoque ? 'flex' : 'none';
     if (tabDashboard) tabDashboard.style.display = showDashboard ? 'flex' : 'none';
 
     const activeTab = document.querySelector('.v-tab.active');
@@ -7393,6 +7434,7 @@ document.addEventListener('DOMContentLoaded', () => {
       else if (showProducao && tabProducao) tabProducao.click();
       else if (showHistorico && tabHistorico) tabHistorico.click();
       else if (showEstoque && tabEstoque) tabEstoque.click();
+      else if (showHistoricoEstoque && tabHistEstoque) tabHistEstoque.click();
       else if (showCatalogo && tabCatalogo) tabCatalogo.click();
       else if (showCaixa && tabCaixa) tabCaixa.click();
     }
@@ -7823,6 +7865,94 @@ document.addEventListener('DOMContentLoaded', () => {
     if (it) return String(it.codigo || '');
     return '';
   };
+
+  // ====== HISTÓRICO DE ESTOQUE (saída de peças ao finalizar venda) ======
+  const KEY_HIST_ESTOQUE = 'historico_estoque_v1';
+  let histEstoque = [];
+  try { const s = localStorage.getItem(KEY_HIST_ESTOQUE); if (s) { const p = JSON.parse(s); if (Array.isArray(p)) histEstoque = p; } } catch(e){}
+  function saveHistEstoque(){ try { localStorage.setItem(KEY_HIST_ESTOQUE, JSON.stringify(histEstoque)); } catch(e){} }
+
+  window.__renderHistoricoEstoque = function(){
+    // Atualiza os cards de totais (produção, vendas do estoque e saldo atual).
+    let totProd = 0, totVendas = 0;
+    histEstoque.forEach(function(r){
+      const qt = parseInt(r.quantidade, 10) || 0;
+      if (r.origem === 'producao') totProd += qt; else totVendas += qt;
+    });
+    let totEstoque = 0;
+    try { estoque.forEach(function(e){ totEstoque += parseInt(e.qtd, 10) || 0; }); } catch(e){}
+    const elP = $('v-he-producao'); if (elP) elP.textContent = totProd;
+    const elV = $('v-he-vendas-estoque'); if (elV) elV.textContent = totVendas;
+    const elE = $('v-he-pecas-estoque'); if (elE) elE.textContent = totEstoque;
+
+    const list = $('v-hist-estoque-list');
+    if (!list) return;
+    const cnt = $('v-hist-estoque-count');
+    const srch = $('v-hist-estoque-search');
+    const q = srch ? String(srch.value || '').toLowerCase() : '';
+    let items = histEstoque.slice();
+    if (q){
+      const qn = normText(q);
+      items = items.filter(r =>
+        String(r.codigo||'').toLowerCase().includes(q) ||
+        String(r.descricao||'').toLowerCase().includes(q) ||
+        String(r.vendedor||'').toLowerCase().includes(q) ||
+        String(r.produtor||'').toLowerCase().includes(q) ||
+        normText(r.origem === 'producao' ? 'Produção' : 'Estoque').includes(qn)
+      );
+    }
+    items.sort(function(a,b){ return (b.ts||0) - (a.ts||0); });
+    if (cnt) cnt.textContent = items.length + ' registro(s)';
+    if (!items.length){
+      list.innerHTML = '<div class="v-empty"><h3>Nenhum registro</h3><p>As peças que saírem do estoque aparecerão aqui após uma venda finalizada.</p></div>';
+      return;
+    }
+    list.innerHTML = '<div class="v-hist-scroll"><table class="v-hist-table"><thead><tr>' +
+      '<th>Data</th><th>Qtd</th><th>Código</th><th>Descrição</th><th>Vendedor</th><th>Produtor</th><th>Origem</th>' +
+      '</tr></thead><tbody>' + items.map(function(r){
+        const isProd = r.origem === 'producao';
+        const color = isProd ? '#1d4ed8' : '#0f9d58';
+        const up = isProd ? 'text-transform:uppercase;' : '';
+        const origemLabel = isProd ? 'Produção' : 'Estoque';
+        return '<tr style="color:' + color + ';">' +
+          '<td style="' + up + '">' + esc(fmtDateBR(r.data)) + '</td>' +
+          '<td style="' + up + '">' + esc(r.quantidade) + '</td>' +
+          '<td style="' + up + '">' + esc(r.codigo) + '</td>' +
+          '<td style="' + up + '">' + esc(r.descricao) + '</td>' +
+          '<td style="' + up + '">' + esc(r.vendedor) + '</td>' +
+          '<td style="' + up + '">' + esc(r.produtor || '—') + '</td>' +
+          '<td style="' + up + ';font-weight:600;">' + esc(origemLabel) + '</td>' +
+        '</tr>';
+      }).join('') + '</tbody></table></div>';
+  };
+
+  window.__addHistoricoEstoque = function(reg){
+    if (!reg) return false;
+    const r = {
+      data: String(reg.data || new Date().toISOString().slice(0,10)),
+      ts: reg.ts || Date.now(),
+      quantidade: parseInt(reg.quantidade, 10) || 1,
+      codigo: String(reg.codigo || '').trim(),
+      descricao: String(reg.descricao || '').trim(),
+      vendedor: String(reg.vendedor || '').trim(),
+      produtor: String(reg.produtor || '').trim(),
+      origem: reg.origem === 'producao' ? 'producao' : 'estoque'
+    };
+    if (!r.descricao && !r.codigo) return false;
+    histEstoque.push(r);
+    saveHistEstoque();
+    try { window.__renderHistoricoEstoque(); } catch(e){}
+    return true;
+  };
+
+  (function initHistEstoque(){
+    function attach(){
+      const srch = $('v-hist-estoque-search');
+      if (srch) srch.addEventListener('input', function(){ try { window.__renderHistoricoEstoque(); } catch(e){} });
+    }
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', attach);
+    else attach();
+  })();
 })();
 </script>
 
